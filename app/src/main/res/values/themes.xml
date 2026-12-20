@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Ryad" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- Светлота иконок полос берётся из ресурса, а не из константы:
+             в values-night он false, иначе при системной тёмной теме до
+             первого кадра успевала мелькнуть полоса с тёмными иконками
+             на тёмном фоне. Итоговые значения всё равно выставляет
+             MainActivity.applySystemBars() по выбранной теме. -->
+        <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

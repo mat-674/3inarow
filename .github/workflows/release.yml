@@ -1,0 +1,71 @@
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require a stable version tag
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected vMAJOR.MINOR.PATCH'; exit 1; }
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-disabled: true
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Test and build the unsigned APK
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease \
+            "-Pryad.version=${GITHUB_REF_NAME#v}" "-Pryad.repo=$GITHUB_REPOSITORY"
+      - name: Sign and verify
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}" "${STORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?Missing ANDROID_KEY_ALIAS}" "${KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+          store=$(mktemp "$RUNNER_TEMP/ryad.XXXXXXXX")
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$store"
+          unset KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="ryad-$GITHUB_REF_NAME.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/zipalign" -c 4 "$apk"
+      - name: Create checksums and API-independent update manifest
+        run: python3 tools/release.py
+      - name: Publish APK and metadata together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk="ryad-$GITHUB_REF_NAME.apk"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/previous-tags"
+          latest=$( { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' "$RUNNER_TEMP/previous-tags" || true; echo "$GITHUB_REF_NAME"; } | sort -V | tail -1 )
+          [[ "$latest" == "$GITHUB_REF_NAME" ]] || { echo "Refusing to replace newer release $latest"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" ryad-update.json \
+            --verify-tag --generate-notes --latest --title "Just Three in a Row $GITHUB_REF_NAME"

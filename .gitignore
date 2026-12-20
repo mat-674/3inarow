@@ -1,0 +1,39 @@
+# Build output and machine-specific settings
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.apks
+*.idsig
+*.apk.sha256
+/ryad-update.json
+/app/release/
+/app/debug/
+
+# Never publish keys, credentials or signing configuration
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.b64
+key.properties
+keystore.properties
+signing.properties
+.env
+.env.*
+
+# Local captures, experiments and editor files
+/shots*/
+/mockups/
+.codegraph/
+__pycache__/
+.DS_Store
+Thumbs.db

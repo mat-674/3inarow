@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- тень -->
+    <path
+        android:fillColor="#17130E"
+        android:pathData="M40.4,38.4L58.4,70.4L22.4,70.4Z" />
+    <path
+        android:fillColor="#17130E"
+        android:pathData="M73.4,37.4L89.4,37.4L89.4,53.4L73.4,53.4Z" />
+    <!-- треугольник -->
+    <path
+        android:fillColor="#E4572E"
+        android:pathData="M37,35L55,67L19,67Z" />
+    <!-- квадрат -->
+    <path
+        android:fillColor="#F2B33D"
+        android:pathData="M70,34L86,34L86,50L70,50Z" />
+    <!-- круг -->
+    <path
+        android:fillColor="#2E8B6F"
+        android:pathData="M54,60m-15,0a15,15 0,1 0,30 0a15,15 0,1 0,-30 0" />
+</vector>
