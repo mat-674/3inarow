@@ -403,6 +403,14 @@ class Game(
 
     /** Пара клеток, обмен которых даёт ряд. null — ходов нет. */
     fun findAnyMove(): IntArray? {
+        /* При наличии native-профиля поиск выполняется через общий C ABI.
+           JVM fallback ниже сохраняет тот же порядок обхода и поведение. */
+        if (NativeBoard.isAvailable) {
+            /* A null result can mean either "no legal move" or that a device
+               rejected the optional symbol after loading the library. Running
+               the tiny Kotlin fallback in that case preserves correctness. */
+            NativeBoard.findFirstMove(cells)?.let { return it }
+        }
         for (r in 0 until N) {
             for (c in 0 until N) {
                 if (c + 1 < N && swapMakesMatch(r, c, r, c + 1)) return intArrayOf(r, c, r, c + 1)

@@ -43,6 +43,17 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Debug builds use the Android debug key. `./gradlew assembleRelease` builds a **minified, unsigned** APK. Local builds have no update channel unless you set `-Pryad.repo=OWNER/REPOSITORY`. Never use the debug key to publish a release. See [signing and tag automation](docs/releasing.md).
 
+The optional reusable AArch64 board core lives in `app/src/main/cpp`. It
+contains a small C ABI, an AArch64 triple scanner, and a JNI bridge with a
+Kotlin fallback. Enable it only on a machine with the Android NDK and CMake.
+In PowerShell, quote the property because the name contains a dot.
+
+```powershell
+.\gradlew.bat assembleDebug '-Pryad.native=true'
+```
+
+The isolated review snapshot and agent notes are kept in `agent-review/`.
+
 The game uses Kotlin and the Android framework: a single `Canvas`, procedural level simulation and a small synthesizer. No runtime game engine or network SDK. [Gameplay and tuning notes (RU)](docs/game.ru.md) · [Feedback audit (RU)](docs/juice.md).
 
 ## License

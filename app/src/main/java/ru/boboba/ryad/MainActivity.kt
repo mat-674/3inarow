@@ -57,6 +57,13 @@ class MainActivity : Activity() {
     fun dialogTheme() = if (C.dark) android.R.style.Theme_Material_Dialog_Alert
         else android.R.style.Theme_Material_Light_Dialog_Alert
 
+    /** Обновить меню после фоновой проверки обновлений. BoardView может
+     * остановить VSync-цикл в покое, поэтому одной смены состояния в Updates
+     * недостаточно для немедленной перерисовки кнопки. */
+    internal fun refreshBoard() {
+        if (::view.isInitialized) view.invalidate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 

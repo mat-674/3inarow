@@ -14,6 +14,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.util.SparseArray
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -213,14 +214,42 @@ class BoardView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val paintCache = HashMap<String, Paint>(48)
+    /** Ключи красок создаются в горячем пути отрисовки. Числовой ведёрный
+     * кэш не создаёт строку при каждом попадании, а список внутри ведра
+     * сохраняет точность при редком совпадении хешей. */
+    private class PaintEntry(
+        val sizeBits: Int,
+        val color: Int,
+        val weight: Int,
+        val mono: Boolean,
+        val spacingBits: Int,
+        val align: Paint.Align,
+        val paint: Paint,
+    )
+
+    private val paintCache = SparseArray<MutableList<PaintEntry>>(48)
 
     private val iconBack = Path()
     private val iconRestart = Path()
+    /* drawStars рисует путь сразу, поэтому один Path можно переиспользовать
+       между звёздами. Создавать новый Path на каждый кадр карточки результата
+       было лишним давлением на GC. */
+    private val starPathBuffer = Path()
     /* Переиспользуемые пути для значков спецфишек: их рисуется единицы
        за кадр, но аллоцировать Path в onDraw всё равно не стоит. */
     private val markPath = Path()
     private val markPath2 = Path()
+    private val progressRect = RectF()
+    private val progressInnerRect = RectF()
+    private val digitGlyphs = Array(10) { it.toString() }
+
+    /* Масштабы фишки — это временный результат для отрисовки. Не
+       возвращаем Pair из tileScale: деструктуризация создавала объект и два
+       boxed Float на каждую фишку в каждом проходе кадра, а затем эти
+       короткоживущие объекты регулярно запускали GC. Храним результат в
+       полях одного View, пока drawBoardGroup последовательно рисует фишки. */
+    private var tileScaleX = 1f
+    private var tileScaleY = 1f
 
     init {
         isFocusable = true
@@ -379,7 +408,7 @@ class BoardView(context: Context) : View(context) {
         if (themeMode == C.SYSTEM) applyTheme()
         lastFrameNanos = 0L
         if (!inGame) ctx.updates.onMenu()
-        Choreographer.getInstance().postFrameCallback(frameCb)
+        startFrameLoop()
         warmLevels()
     }
 
@@ -415,35 +444,53 @@ class BoardView(context: Context) : View(context) {
      */
     private fun warmLevels(force: Boolean = false) {
         if (warmStarted && !force) return
+        if (force) {
+            warmThread?.interrupt()
+            warmThread = null
+        }
         warmStarted = true
         val gen = ++warmGen
         val lv = unlocked
         val d = difficulty
         nextPlan = null
         val th = Thread {
+            if (Thread.currentThread().isInterrupted || gen != warmGen) return@Thread
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             } catch (_: Throwable) {
             }
+            if (Thread.currentThread().isInterrupted || gen != warmGen) return@Thread
             val p = LevelGen.cached(lv, d)
             // Publish on the UI thread, before warming future levels. A stale
             // thread must never replace a newer difficulty's preview or plan.
             post {
-                if (gen == warmGen) nextPlan = p
+                if (gen == warmGen) {
+                    nextPlan = p
+                    invalidate()
+                }
             }
-            if (gen == warmGen) LevelGen.warm(lv + 1, 2, d)
+            if (!Thread.currentThread().isInterrupted && gen == warmGen) {
+                LevelGen.warm(lv + 1, 2, d)
+            }
         }
         th.isDaemon = true
+        warmThread = th
         th.start()
     }
 
     private var warmStarted = false
+    private var warmThread: Thread? = null
 
     @Volatile
     private var warmGen = 0
 
     fun onPause() {
         Choreographer.getInstance().removeFrameCallback(frameCb)
+        framePosted = false
+        warmGen++
+        warmThread?.interrupt()
+        warmThread = null
+        warmStarted = false
         sfx.stop()
         game?.let { saveCheckpoint(it) }
         save()
@@ -638,6 +685,11 @@ class BoardView(context: Context) : View(context) {
         vibeRect.set(padX + fourth * 2f, fy - dp(20f), padX + fourth * 3f, fy + dp(22f))
         motionRect.set(padX + fourth * 3f, fy - dp(20f), W - padX, fy + dp(22f))
 
+        /* Размеры текста зависят от cell/density. При изменении окна старые
+           записи всё равно больше не пригодятся, поэтому освобождаем их
+           вместо накопления вариантов для каждого размера split-screen. */
+        paintCache.clear()
+
         // кнопка результата
         val bw = min(dp(260f), W - dp(72f))
         resultBtn.set(W / 2f - bw / 2f, 0f, W / 2f + bw / 2f, dp(58f))
@@ -695,9 +747,28 @@ class BoardView(context: Context) : View(context) {
         spacing: Float = 0f,
         align: Paint.Align = Paint.Align.LEFT,
     ): Paint {
-        val key = "$size|$color|$weight|$isMono|$spacing|${align.name}"
-        val cached = paintCache[key]
-        if (cached != null) return cached
+        val sizeBits = java.lang.Float.floatToIntBits(size)
+        val spacingBits = java.lang.Float.floatToIntBits(spacing)
+        val alignId = when (align) {
+            Paint.Align.LEFT -> 0
+            Paint.Align.CENTER -> 1
+            Paint.Align.RIGHT -> 2
+        }
+        var key = sizeBits
+        key = 31 * key + color
+        key = 31 * key + weight
+        key = 31 * key + if (isMono) 1 else 0
+        key = 31 * key + spacingBits
+        key = 31 * key + alignId
+        val bucket = paintCache[key]
+        if (bucket != null) {
+            for (entry in bucket) {
+                if (entry.sizeBits == sizeBits && entry.color == color &&
+                    entry.weight == weight && entry.mono == isMono &&
+                    entry.spacingBits == spacingBits && entry.align == align
+                ) return entry.paint
+            }
+        }
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             isSubpixelText = true
@@ -708,7 +779,8 @@ class BoardView(context: Context) : View(context) {
             textAlign = align
         }
         applyWeight(p, weight, isMono)
-        paintCache[key] = p
+        val entry = PaintEntry(sizeBits, color, weight, isMono, spacingBits, align, p)
+        if (bucket == null) paintCache.put(key, arrayListOf(entry)) else bucket.add(entry)
         return p
     }
 
@@ -730,6 +802,22 @@ class BoardView(context: Context) : View(context) {
     }
 
     // ------------------------------------------------------------------ цикл
+
+    private var framePosted = false
+
+    private fun startFrameLoop() {
+        if (framePosted) return
+        framePosted = true
+        Choreographer.getInstance().postFrameCallback(frameCb)
+    }
+
+    /** Меню не меняется между действиями. Останавливаем VSync-цикл, когда
+     * там нет прокрутки или короткой анимации ползунков, чтобы статичный
+     * экран не держал CPU/GPU на 60 FPS и не приводил к тепловому троттлингу. */
+    private fun menuNeedsFrames(): Boolean =
+        abs(historyScrollTarget - historyScroll) >= 0.3f ||
+            abs(stopOfMode(themeMode) / 2f - themeKnobT) >= 0.002f ||
+            diffAnim > 0.01f
 
     private val frameCb = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -756,7 +844,11 @@ class BoardView(context: Context) : View(context) {
                 frameAccum = 0f
                 worstFrame = 0f
             }
-            Choreographer.getInstance().postFrameCallback(this)
+            if (inGame || menuNeedsFrames()) {
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                framePosted = false
+            }
         }
     }
 
@@ -853,6 +945,10 @@ class BoardView(context: Context) : View(context) {
     private var multiTouch = false
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        /* Любое событие ввода может изменить экран после того, как статичный
+           цикл меню остановился. Запускаем его для DOWN/MOVE/UP, иначе при
+           долгом удержании первый кадр успеет завершить цикл до ACTION_UP. */
+        startFrameLoop()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x
@@ -1594,7 +1690,7 @@ class BoardView(context: Context) : View(context) {
         val base = baselineFor(p, cy)
         for (ch in s) {
             if (ch == ' ') { x += cw * 0.42f; continue }
-            canvas.drawText(ch.toString(), x, base, p)
+            canvas.drawText(digitGlyphs[ch - '0'], x, base, p)
             x += cw
         }
         p.textSize = saved
@@ -1615,10 +1711,12 @@ class BoardView(context: Context) : View(context) {
 
     private fun drawProgress(canvas: Canvas, g: Game) {
         val padX = dp(18f)
-        val r = RectF(padX, progTop, W - padX, progTop + progH)
+        val r = progressRect
+        r.set(padX, progTop, W - padX, progTop + progH)
         fill.color = C.INK
         canvas.drawRect(r, fill)
-        val inner = RectF(r.left + border, r.top + border, r.right - border, r.bottom - border)
+        val inner = progressInnerRect
+        inner.set(r.left + border, r.top + border, r.right - border, r.bottom - border)
         if (inner.width() <= 0f) return
         fill.color = C.PAPER
         canvas.drawRect(inner, fill)
@@ -1809,12 +1907,18 @@ class BoardView(context: Context) : View(context) {
             stroke.color = C.INK
             stroke.strokeWidth = dp(2.5f)
             stroke.alpha = (110 + 100 * k).toInt().coerceIn(0, 255)
-            for (idx in intArrayOf(g.hintA, g.hintB)) {
+            /* Не создаём intArray на каждый кадр подсказки. Это всего две
+               клетки, поэтому два прохода дешевле, чем короткоживущий
+               массив в горячем цикле отрисовки. */
+            var hintIndex = 0
+            while (hintIndex < 2) {
+                val idx = if (hintIndex == 0) g.hintA else g.hintB
                 val r0 = idx / N
                 val c0 = idx % N
                 val l = boardX + c0 * step
                 val t = boardY + r0 * step
                 canvas.drawRect(l, t, l + cell, t + cell, stroke)
+                hintIndex++
             }
             stroke.alpha = 255
         }
@@ -1841,19 +1945,19 @@ class BoardView(context: Context) : View(context) {
         for (i in 0 until N * N) {
             val t = g.cells[i] ?: continue
             if (t.alpha <= 0.02f) continue
-            val (sx, sy) = tileScale(t, g, hintPulse)
+            updateTileScale(t, g, hintPulse)
             tiles.drawShadow(
                 canvas, t.type, pxOf(t.x + 0.5f), pyOf(t.y + 0.5f),
-                sx, sy, t.rot, (t.alpha * 255f).toInt(),
+                tileScaleX, tileScaleY, t.rot, (t.alpha * 255f).toInt(),
             )
         }
         for (i in 0 until N * N) {
             val t = g.cells[i] ?: continue
             if (t.alpha <= 0.02f) continue
-            val (sx, sy) = tileScale(t, g, hintPulse)
+            updateTileScale(t, g, hintPulse)
             tiles.drawBody(
                 canvas, t.type, pxOf(t.x + 0.5f), pyOf(t.y + 0.5f),
-                sx, sy, t.rot, (t.alpha * 255f).toInt(),
+                tileScaleX, tileScaleY, t.rot, (t.alpha * 255f).toInt(),
             )
         }
         /* Значки спецфишек рисуем поверх тел, отдельным проходом:
@@ -1862,8 +1966,10 @@ class BoardView(context: Context) : View(context) {
         for (i in 0 until N * N) {
             val t = g.cells[i] ?: continue
             if (!t.isSpecial || t.alpha <= 0.02f) continue
-            val (sx, sy) = tileScale(t, g, hintPulse)
-            drawSpecialMark(canvas, t, pxOf(t.x + 0.5f), pyOf(t.y + 0.5f), sx, sy)
+            updateTileScale(t, g, hintPulse)
+            drawSpecialMark(
+                canvas, t, pxOf(t.x + 0.5f), pyOf(t.y + 0.5f), tileScaleX, tileScaleY,
+            )
         }
         canvas.restore()
 
@@ -1881,7 +1987,7 @@ class BoardView(context: Context) : View(context) {
         canvas.restore()
     }
 
-    private fun tileScale(t: VTile, g: Game, hintPulse: Float): Pair<Float, Float> {
+    private fun updateTileScale(t: VTile, g: Game, hintPulse: Float) {
         var sx = t.sx
         var sy = t.sy
         if (t.row == selR && t.col == selC) {
@@ -1898,7 +2004,8 @@ class BoardView(context: Context) : View(context) {
             sx *= b
             sy *= b
         }
-        return sx to sy
+        tileScaleX = sx
+        tileScaleY = sy
     }
 
     private fun drawFx(canvas: Canvas) {
@@ -2225,7 +2332,8 @@ class BoardView(context: Context) : View(context) {
     }
 
     private fun starPath(cx: Float, cy: Float, r: Float): Path {
-        val p = Path()
+        val p = starPathBuffer
+        p.reset()
         for (i in 0 until 10) {
             val rad = if (i % 2 == 0) r else r * 0.42f
             val a = -Math.PI / 2 + i * Math.PI / 5
@@ -2260,7 +2368,7 @@ class BoardView(context: Context) : View(context) {
         val base = baselineFor(p, cy)
         for (ch in s) {
             if (ch == ' ') { xx += spaceW; continue }
-            canvas.drawText(ch.toString(), xx, base, p)
+            canvas.drawText(digitGlyphs[ch - '0'], xx, base, p)
             xx += cw
         }
     }

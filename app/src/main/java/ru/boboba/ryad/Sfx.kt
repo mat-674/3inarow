@@ -376,6 +376,14 @@ class Sfx(context: Context) {
     @Volatile
     private var running = false
 
+    /* Идентификатор сессии аудиопотока. Один общий `running` недостаточен:
+       старый поток может ещё быть внутри AudioTrack.write(), пока onResume
+       уже запустил новый. Тогда старый поток увидит снова true и продолжит
+       микшировать после возврата в приложение. Смена поколения гарантирует,
+       что такой поток завершится на следующей проверке цикла. */
+    @Volatile
+    private var session = 0
+
     /**
      * Приглушение по чужому фокусу (звонок, музыка в другом приложении)
      * и по беззвучному режиму. Это не выключатель игрока, а уважение к
@@ -449,6 +457,8 @@ class Sfx(context: Context) {
 
     fun start() {
         if (running) return
+        val id = session + 1
+        session = id
         running = true
         /* Новый трек начинается с полной громкости: если прошлая сессия
            оборвалась посреди duck(), первые секунды нового запуска иначе
@@ -530,7 +540,7 @@ class Sfx(context: Context) {
             }
             t.play()
             track = t
-            val th = Thread { mixLoop(t) }
+            val th = Thread { mixLoop(t, id) }
             th.name = "ryad-audio"
             /* Только предварительный намёк: настоящий приоритет поток
                поднимает себе сам в начале mixLoop, где это разрешено. */
@@ -546,6 +556,7 @@ class Sfx(context: Context) {
 
     fun stop() {
         running = false
+        session++
         try {
             thread?.join(300)
         } catch (_: Throwable) {
@@ -633,7 +644,7 @@ class Sfx(context: Context) {
         duckTarget = f
     }
 
-    private fun mixLoop(t: AudioTrack) {
+    private fun mixLoop(t: AudioTrack, id: Int) {
         /* Приоритет поднимаем изнутри самого потока: Android разрешает
            менять приоритет только своему потоку, поэтому в start() этого
            сделать нельзя. NORM_PRIORITY+1, выставленный там, для аудио
@@ -649,7 +660,7 @@ class Sfx(context: Context) {
         }
         val out = ShortArray(block)
         val acc = FloatArray(block)
-        while (running) {
+        while (running && session == id) {
             java.util.Arrays.fill(acc, 0f)
 
             var r = pending.poll()

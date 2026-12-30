@@ -127,6 +127,7 @@ internal class Updates(private val activity: MainActivity) {
                     release = result.getOrNull()
                     newerKnown = release != null
                     prefs.edit().putInt("available", release?.code ?: 0).apply()
+                    activity.refreshBoard()
                 }
                 if (!interactive || !resumed) {
                     if (interactive) dialog?.dismiss()

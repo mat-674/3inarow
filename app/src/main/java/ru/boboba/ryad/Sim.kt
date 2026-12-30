@@ -567,11 +567,19 @@ class LevelPlan(
 
 object LevelGen {
 
+    /* Номер уровня процедурный и не имеет верхней границы, поэтому полный
+       кэш постепенно удерживал бы все пройденные планы и их копии досок.
+       Хвоста в 128 планов достаточно для переходов и возвратов назад, а
+       старый план при необходимости детерминированно восстановится. */
+    private const val MAX_PLAN_CACHE = 128
+
     /* Кэш планов: генерация считается один раз на (уровень, сложность)
        и потом переиспользуется. Без кэша повторный вход в уровень на слабом
        устройстве даёт заметную паузу, а смена сложности — ещё одну. */
     // The UI, warm-up threads and debug audits can all request plans at once.
-    private val cache = ConcurrentHashMap<Long, LevelPlan>(96)
+    // accessOrder=true makes eviction LRU instead of evicting old levels that
+    // the player may have opened from the history.
+    private val cache = java.util.LinkedHashMap<Long, LevelPlan>(MAX_PLAN_CACHE, 0.75f, true)
 
     /* Счёт симулятора зависит только от (уровень, число ходов), а не от
        выбранной сложности. Поэтому три прогона делят один расчёт: переключение
@@ -597,8 +605,25 @@ object LevelGen {
 
     private fun scoreKey(level: Int, moves: Int) = level.toLong() * 128L + moves
 
-    fun cached(level: Int, difficulty: Difficulty = Difficulty.SAME): LevelPlan =
-        cache.getOrPut(key(level, difficulty)) { plan(level, difficulty) }
+    fun cached(level: Int, difficulty: Difficulty = Difficulty.SAME): LevelPlan {
+        val k = key(level, difficulty)
+        synchronized(cache) { cache[k]?.let { return it } }
+
+        /* Генерация симулирует несколько партий и может занять сотни
+           миллисекунд. Не держим монитор во время расчёта, иначе фоновый
+           прогрев заблокирует UI при одновременном входе в уровень. */
+        val result = plan(level, difficulty)
+        synchronized(cache) {
+            cache[k]?.let { return it }
+            cache[k] = result
+            if (cache.size > MAX_PLAN_CACHE) {
+                val oldest = cache.entries.iterator()
+                oldest.next()
+                oldest.remove()
+            }
+        }
+        return result
+    }
 
     /**
      * Заранее считает следующие уровни — вызывать из фонового потока.
@@ -615,7 +640,7 @@ object LevelGen {
 
     /** Уже посчитан? Нужно, чтобы понять, будет ли переход мгновенным. */
     fun isReady(level: Int, difficulty: Difficulty): Boolean =
-        cache.containsKey(key(level, difficulty))
+        synchronized(cache) { cache.containsKey(key(level, difficulty)) }
 
     /** Порядок детерминирован: один и тот же уровень всегда одинаков. */
     private fun seedOf(level: Int) = level * 1_000_003L + 7_919L
@@ -853,8 +878,9 @@ object LevelGen {
 
         val out = intArrayOf(goodScores[5], casualScores[20], randomScores[3])
         /* Кэш — производные данные: если он распух, его не жалко выбросить.
-           А вот кэш планов не трогаем никогда — иначе isReady() соврёт
-           и переход между уровнями перестанет быть мгновенным. */
+           Кэш планов тоже ограничен LRU-размером, но это не влияет на
+           корректность: старый план детерминированно пересчитается, а
+           сохранённые цель и ходы уровня подставляются поверх него. */
         if (scoreCache.size > 1024) scoreCache.clear()
         scoreCache[k] = out
         return out

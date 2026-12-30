@@ -10,6 +10,9 @@ plugins {
 
    Debug-сборка держит их всегда. */
 val devtools = (findProperty("ryad.devtools") as String?)?.toBoolean() ?: false
+// The reusable AArch64 board core is opt-in so JVM tests and ordinary builds
+// remain usable on machines without an Android NDK.
+val nativeCore = (findProperty("ryad.native") as String?)?.toBoolean() ?: false
 
 // Stable tags use vMAJOR.MINOR.PATCH. Keep the ordering in sync with UpdateFeed.
 val appVersion = providers.gradleProperty("ryad.version").getOrElse("1.0.0")
@@ -46,6 +49,21 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    if (nativeCore) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+            }
+        }
+        defaultConfig {
+            externalNativeBuild {
+                cmake {
+                    abiFilters += "arm64-v8a"
+                }
+            }
+        }
     }
 
     buildTypes {
